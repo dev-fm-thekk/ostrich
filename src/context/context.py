@@ -1,5 +1,11 @@
 from pathlib import Path
 import gi
+import ast
+import json
+try:
+    from context.data_model import Window
+except ImportError:
+    from data_model import Window
 
 gi.require_version("Atspi", "2.0")
 
@@ -81,7 +87,13 @@ def list_windows_gdbus():
 
     try:
         res = subprocess.run(cmd, capture_output=True, text=True)
-        return res.returncode == 0, res.stdout.strip(), res.stderr.strip()
+        if res.returncode == 0:
+            res_string = res.stdout.strip()
+            res_tup = ast.literal_eval(res_string)
+            res_serialized = json.loads(res_tup[0])
+            return True, res_serialized
+        return False, []
+    
     except FileNotFoundError:
             return False, "", "gdbus executable not found."
     except subprocess.TimeoutExpired:
@@ -89,14 +101,23 @@ def list_windows_gdbus():
     except OSError as e:
         return False, "", str(e)
 
-def list_windows(format="atspi"):
-    if format == "atspi":
-        return list_windows_atspi()
-    elif format == "gdbus":
-        return list_windows_gdbus()
-    else:
-        return "format not found"
-    
+def list_windows():
+    atspi = list_windows_atspi()
+    _, gdbus = list_windows_gdbus()
+
+    windows = []
+    for win_atspi in atspi:
+        for win_gdbus in gdbus:
+            if win_atspi['pid'] == win_gdbus.get('pid'):
+                win = Window(
+                    name=win_atspi['app'],
+                    window_id =win_gdbus['id'],
+                    process_id=win_atspi['pid'],
+                    atspi_raw = win_atspi,
+                    gdbus_raw = win_gdbus
+                )
+                windows.append(win)
+    return windows
 
 def get_ui_tree(app, limit, iter=0, _path=()):
     """
