@@ -67,6 +67,7 @@ def list_windows_atspi():
                     "active": s.contains(Atspi.StateType.ACTIVE),
                     "minimized": s.contains(Atspi.StateType.ICONIFIED),
                     "showing": s.contains(Atspi.StateType.SHOWING),
+                    "atspi_object": app
                 }
             )
     return windows
@@ -117,45 +118,4 @@ def list_windows():
                     gdbus_raw = win_gdbus
                 )
                 windows.append(win)
-    return windows
-
-def get_ui_tree(app, limit, iter=0, _path=()):
-    """
-    Depth-limited recursive walk of an AT-SPI accessible tree.
-
-    app   : Atspi.Accessible to start from (the app object, or any node)
-    limit : max depth to descend (0 = only `app` itself, 1 = + its children, ...)
-    iter  : current depth (leave at 0 when calling)
-    _path : internal, child-index path from the starting node
-
-    Returns a flat list of dicts: {"name", "description", "path"}
-    where path is a "/"-joined string of child indices, e.g. "0/2/1"
-    ("" for the starting node itself).
-    """
-    if app is None or iter > limit:
-        return []
-
-    try:
-        element = {
-            "name": app.get_name() or "",
-            "description": app.get_description() or "",
-            "path": "/".join(map(str, _path)),
-        }
-        count = app.get_child_count()
-    except GLib.Error:
-        # node vanished or the app stopped responding
-        return []
-
-    results = [element]
-
-    if iter == limit:
-        return results
-
-    for i in range(count):
-        try:
-            child = app.get_child_at_index(i)
-        except GLib.Error:
-            continue
-        results.extend(get_ui_tree(child, limit, iter + 1, _path + (i,)))
-
-    return results
+    return windows  
