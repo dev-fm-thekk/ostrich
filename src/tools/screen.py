@@ -137,16 +137,3 @@ def activate_window(window_id):
     """Activate window using gdbus method: Activate using window_id"""
     ok = _call_gdbus("Activate", window_id)
     return ok
-
-"""
-from context.context import list_windows
-
-if __name__ == "__main__":
-    windows = list_windows()
-    msg = "".join(list(map(lambda item: f"{item.window_id} {item.name}\n", windows)))
-    print(msg)
-
-    choice = int(input("Window id: "))
-    print(f"Activating {choice}")
-    activate_window(choice)
-"""

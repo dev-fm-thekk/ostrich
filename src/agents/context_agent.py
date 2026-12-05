@@ -1,5 +1,5 @@
 from openai import OpenAI
-from context.context import list_windows, get_app_aliases
+from context.windows import list_windows, get_app_aliases
 
 client = OpenAI(
     base_url="http://127.0.0.1:8080/v1",
