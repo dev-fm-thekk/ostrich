@@ -1,6 +1,7 @@
 import re
 import shutil
 import subprocess
+import cactus
 
 # D-Bus details for the Window Calls extension
 DEST = "org.gnome.Shell"
@@ -34,7 +35,7 @@ def _resolve_win_id(win_or_id):
         return win_or_id.window_id
     return win_or_id
 
-
+@cactus.tool
 def open_app(alias):
     try:
         cmd = [alias] if shutil.which(alias) else ["gtk-launch", alias]
@@ -43,7 +44,7 @@ def open_app(alias):
     except Exception as e:
         return False
 
-
+@cactus.tool
 def close_window(pid):
     try:
         cmd = ["kill", str(pid)] if str(pid).lstrip("-").isdigit() else ["pkill", str(pid)]
@@ -52,14 +53,14 @@ def close_window(pid):
     except Exception as e:
         return False
 
-
+@cactus.tool
 def maximize_app(win_id):
     """Maximize the window with this id."""
     win_id = _resolve_win_id(win_id)
     ok, _, _ = _call_gdbus("Maximize", win_id)
     return ok
 
-
+@cactus.tool
 def minimize_app(win_id):
     """Minimize the window with this id."""
     win_id = _resolve_win_id(win_id)
@@ -108,6 +109,7 @@ def _split_screen_4(top_left, top_right, bottom_left, bottom_right):
     ok4 = _place(bottom_right, half_w, half_h, sw - half_w, sh - half_h)
     return ok1 and ok2 and ok3 and ok4
 
+@cactus.tool
 def split_screen(split_type, windows):
     """
     Put two windows side by side.
@@ -132,7 +134,8 @@ def split_screen(split_type, windows):
         return res
     else:
         return False, f"Not a valid split {split_type}"
-
+    
+@cactus.tool
 def activate_window(window_id):
     """Activate window using gdbus method: Activate using window_id"""
     ok = _call_gdbus("Activate", window_id)

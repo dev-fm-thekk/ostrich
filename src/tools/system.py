@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Optional, Sequence
+import cactus
 
 Direction = Literal["higher", "lower"]
 
@@ -83,6 +84,7 @@ def _run_succeeded(args: Sequence[str]) -> bool:
 
 
 # Public system tools
+@cactus.tool
 def set_volume(direction: Direction, level: int) -> bool:
     """Raise or lower the speaker volume by `level` percent.
 
@@ -107,7 +109,7 @@ def set_volume(direction: Direction, level: int) -> bool:
         ["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{target_volume}%"]
     )
 
-
+@cactus.tool
 def set_brightness(direction: Direction, level: int) -> bool:
     """Raise or lower the screen brightness by `level` percent.
 
@@ -169,7 +171,7 @@ def set_brightness(direction: Direction, level: int) -> bool:
     delta = f"{level}%+" if direction == "higher" else f"{level}%-"
     return _run_succeeded(["brightnessctl", "set", delta])
 
-
+@cactus.tool
 def screen_shot() -> Optional[str]:
     """Capture the full screen and return the saved image path, or None on failure."""
     pictures_dir = Path.home() / "Pictures"
@@ -183,7 +185,7 @@ def screen_shot() -> Optional[str]:
 
     return str(output_path) if output_path.exists() else None
 
-
+@cactus.tool
 def toggle_microphone() -> bool:
     """Mute or unmute the default microphone and return True if on, False if off."""
     if not _run_succeeded(["pactl", "set-source-mute", "@DEFAULT_SOURCE@", "toggle"]):
@@ -197,13 +199,13 @@ def toggle_microphone() -> bool:
     # Return True when the microphone is active (not muted).
     return is_muted is False
 
-
+@cactus.tool
 def refresh_screen() -> bool:
     """Refresh the active window or page by sending F5."""
     # Keycode 63 corresponds to F5 (:1 press, :0 release).
     return _run_succeeded(["ydotool", "key", "63:1", "63:0"])
 
-
+@cactus.tool
 def toggle_mute() -> bool:
     """Toggle the speaker mute state and return True if muted, False if unmuted."""
     if not _run_succeeded(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"]):
@@ -215,22 +217,22 @@ def toggle_mute() -> bool:
 
     return _parse_mute_state(state_result.stdout) is True
 
-
+@cactus.tool
 def pause_media() -> bool:
     """Pause or resume the currently playing media."""
     return _run_succeeded(["playerctl", "play-pause"])
 
-
+@cactus.tool
 def play_next() -> bool:
     """Skip to the next track."""
     return _run_succeeded(["playerctl", "next"])
 
-
+@cactus.tool
 def play_previous() -> bool:
     """Go back to the previous track."""
     return _run_succeeded(["playerctl", "previous"])
 
-
+@cactus.tool
 def copy() -> str:
     """Copy the current selection to the clipboard and return the copied text."""
     # Keycodes 29 (Left Ctrl) and 46 (C) simulate Ctrl+C.
@@ -246,7 +248,7 @@ def copy() -> str:
 
     return paste_result.stdout
 
-
+@cactus.tool
 def paste() -> bool:
     """Paste the clipboard contents at the cursor position."""
     # Keycodes 29 (Left Ctrl) and 47 (V) simulate Ctrl+V.
