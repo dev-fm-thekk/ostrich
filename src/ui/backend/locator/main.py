@@ -17,6 +17,10 @@ class Locator(Protocol):
 
     def heal(self, fp: Fingerprint, query: Query) -> list[Candidate]: ...
 
+    def resolve(self, element_id: str) -> Any | None:
+        """Native handle for an id from the latest snapshot, else None. Executor only."""
+        ...
+
 
 def create(target: str, **kw: Any) -> Locator:
     """Lazily import and construct the Locator adapter for the given target."""

@@ -18,7 +18,15 @@ class UI:
     def __init__(self, target: Literal["linux", "browser"], **kw: Any) -> None:
         self.target = target
         self.locator: Locator = locator_factory.create(target, **kw)
-        self.executor: Executor = executor_factory.create(target, **kw)
+        self.executor: Executor = executor_factory.create(
+            target, locator=self.locator, **kw
+        )
         self.verifier: Verifier = verifier_factory.create(
             target, locator=self.locator, **kw
         )
+
+    def close(self) -> None:
+        """Release the browser, if this UI started one."""
+        closer = getattr(self.locator, "close", None)
+        if closer is not None:
+            closer()

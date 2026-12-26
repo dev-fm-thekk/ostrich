@@ -52,6 +52,8 @@ class Snapshot:
     elements: tuple[Element, ...] = ()
     hash: str = ""
     scope: str = "active_window"
+    truncated: bool = False
+    reason: str | None = None  # why the snapshot is empty or incomplete
 
 
 @dataclass(frozen=True)
@@ -111,7 +113,8 @@ class Expectation:
     snapshot_changed: bool = False
     previous_hash: str | None = None
     query: Query | None = None
-    state: str | None = None
+    state: str | None = None  # "checked", or "!checked" for absence
+    value: str | None = None
     timeout_ms: int = 2000
 
 

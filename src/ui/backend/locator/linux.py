@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from ..types import BBox, Candidate, Element, Fingerprint, Query, Role, Snapshot
@@ -10,10 +11,12 @@ from .common import (
     heal_with_snapshot,
     normalize_name,
     score_snapshot,
+    strip_mnemonic,
 )
 
 _ROLE_MAP: dict[str, Role] = {
     "PUSH_BUTTON": Role.BUTTON,
+    "BUTTON": Role.BUTTON,
     "TOGGLE_BUTTON": Role.BUTTON,
     "LINK": Role.LINK,
     "TEXT": Role.TEXTBOX,
@@ -61,6 +64,10 @@ _ACTION_MAP: dict[str, str] = {
 }
 
 
+# Upper bound on nodes visited, so a huge table cannot stall a snapshot.
+MAX_VISITED_NODES = 5000
+
+
 def _load_atspi() -> Any:
     """Lazily import gi.repository.Atspi so non-Linux environments never need it."""
     import gi
@@ -106,6 +113,10 @@ class LinuxLocator:
         self._handles: dict[str, Any] = {}
         self._last_snapshot: Snapshot | None = None
         self._last_window_size: tuple[float, float] | None = None
+        self._generation = 0
+
+    def resolve(self, element_id: str) -> Any | None:
+        return self._handles.get(element_id)
 
     def get_accessible(self, element_id: str) -> Any | None:
         """Return the AT-SPI accessible object for a session-local element id."""
@@ -141,6 +152,10 @@ class LinuxLocator:
         for label, st in checks:
             if st is not None and _safe_call(lambda s=st: state_set.contains(s), False):
                 mapped.add(label)
+        # GTK4 reports only SENSITIVE for a usable control, never ENABLED.
+        sensitive = getattr(state_type, "SENSITIVE", None)
+        if sensitive is not None and _safe_call(lambda: state_set.contains(sensitive), False):
+            mapped.add("enabled")
         return showing, frozenset(mapped)
 
     def _extract_bbox(self, node: Any, atspi: Any) -> BBox | None:
@@ -172,14 +187,17 @@ class LinuxLocator:
             actions.add("toggle")
         return frozenset(actions)
 
-    def _extract_value(self, node: Any) -> str | None:
+    def _extract_value(self, node: Any, atspi: Any, editable: bool) -> str | None:
         text_iface = _safe_call(node.get_text_iface)
         if text_iface is not None:
             char_count = _safe_call(text_iface.get_character_count, 0) or 0
             if char_count > 0:
-                txt = _safe_call(lambda: text_iface.get_text(0, char_count))
+                # text_iface.get_text() is shadowed in PyGObject; call through the interface.
+                txt = _safe_call(lambda: atspi.Text.get_text(node, 0, char_count))
                 if txt is not None:
                     return str(txt)
+            elif editable:
+                return ""
         value_iface = _safe_call(node.get_value_iface)
         if value_iface is not None:
             val = _safe_call(value_iface.get_current_value)
@@ -187,29 +205,23 @@ class LinuxLocator:
                 return str(val)
         return None
 
-    def _find_active_window(self, desktop: Any, atspi: Any) -> Any | None:
-        state_type = atspi.StateType
-        fallback_showing: Any | None = None
-        app_count = _safe_call(desktop.get_child_count, 0) or 0
-        for app_idx in range(app_count):
-            app = _safe_call(lambda idx=app_idx: desktop.get_child_at_index(idx))
+    def _windows(self, desktop: Any) -> list[Any]:
+        windows: list[Any] = []
+        for i in range(_safe_call(desktop.get_child_count, 0) or 0):
+            app = _safe_call(lambda idx=i: desktop.get_child_at_index(idx))
             if app is None:
                 continue
-            win_count = _safe_call(app.get_child_count, 0) or 0
-            for win_idx in range(win_count):
-                win = _safe_call(lambda idx=win_idx: app.get_child_at_index(idx))
-                if win is None:
-                    continue
-                ss = _safe_call(win.get_state_set)
-                if ss is None:
-                    continue
-                if _safe_call(lambda: ss.contains(state_type.ACTIVE), False):
-                    return win
-                if fallback_showing is None and _safe_call(
-                    lambda: ss.contains(state_type.SHOWING), False
-                ):
-                    fallback_showing = win
-        return fallback_showing
+            for j in range(_safe_call(app.get_child_count, 0) or 0):
+                win = _safe_call(lambda idx=j: app.get_child_at_index(idx))
+                if win is not None:
+                    windows.append(win)
+        return windows
+
+    def _is_active(self, window: Any, atspi: Any) -> bool:
+        states = _safe_call(window.get_state_set)
+        return states is not None and bool(
+            _safe_call(lambda: states.contains(atspi.StateType.ACTIVE), False)
+        )
 
     def _in_view(self, bbox: BBox | None, win_size: tuple[float, float] | None) -> bool:
         if bbox is None or win_size is None:
@@ -221,51 +233,52 @@ class LinuxLocator:
         return (x + w) > 0 and (y + h) > 0 and x < win_w and y < win_h
 
     def snapshot(self, scope: str = "active_window") -> Snapshot:
-        """Walk the AT-SPI tree, prune, normalize, and return a Snapshot."""
+        """Waslk the AT-SPI tree, prune, normalize, and return a Snaphot."""
         atspi, desktop = self._ensure_atspi()
         self._handles.clear()
+        self._generation += 1
 
-        roots: list[Any] = []
-        win_size: tuple[float, float] | None = None
+        # Walking starts at windows: application nodes have no SHOWING state or size.
+        roots = self._windows(desktop)
         if scope == "active_window":
-            win = self._find_active_window(desktop, atspi)
-            if win is not None:
-                roots.append(win)
-                win_bbox = self._extract_bbox(win, atspi)
-                if win_bbox is not None and win_bbox[2] > 0 and win_bbox[3] > 0:
-                    win_size = (win_bbox[2], win_bbox[3])
-        else:
-            app_count = _safe_call(desktop.get_child_count, 0) or 0
-            for i in range(app_count):
-                app = _safe_call(lambda idx=i: desktop.get_child_at_index(idx))
-                if app is not None:
-                    roots.append(app)
+            roots = [w for w in roots if self._is_active(w, atspi)][:1]
 
-        self._last_window_size = win_size
+        win_size: tuple[float, float] | None = None
         collected: list[Element] = []
         counter = 0
+        visited = 0
 
         def walk(node: Any, path: tuple[tuple[str, str], ...]) -> None:
-            nonlocal counter
+            nonlocal counter, visited
+            if visited >= MAX_VISITED_NODES:
+                return
+            visited += 1
             showing, states = self._extract_states(node, atspi)
             if not showing:
                 return
 
-            raw_role = _safe_call(node.get_role, "OTHER")
-            rkey = _role_key(raw_role)
+            rkey = _role_key(_safe_call(node.get_role, "OTHER"))
             role = _ROLE_MAP.get(rkey, Role.OTHER)
+            if rkey == "TEXT" and "editable" not in states:
+                role = Role.TEXT
             name = str(_safe_call(node.get_name, "") or "")
-            name_norm = normalize_name(name)
+            if role in (Role.BUTTON, Role.MENUITEM):
+                name_norm = normalize_name(strip_mnemonic(name))
+            else:
+                name_norm = normalize_name(name)
             description = str(_safe_call(node.get_description, "") or "")
             bbox = self._extract_bbox(node, atspi)
-
-            if bbox is not None and (bbox[2] <= 0 or bbox[3] <= 0):
-                return
-
             actions = self._extract_actions(node, role, states)
-            value = self._extract_value(node)
 
-            is_empty_wrapper = (
+            # Passwords are never read: snapshots are given to the model.
+            if rkey == "PASSWORD_TEXT":
+                states = states | {"protected"}
+                value = None
+            else:
+                value = self._extract_value(node, atspi, "editable" in states)
+
+            zero_size = bbox is not None and (bbox[2] <= 0 or bbox[3] <= 0)
+            empty_wrapper = (
                 rkey in _WRAPPER_ROLES
                 and not name_norm
                 and not description
@@ -274,9 +287,9 @@ class LinuxLocator:
             )
 
             next_path = path
-            if not is_empty_wrapper:
+            if not zero_size and not empty_wrapper:
                 counter += 1
-                el_id = f"l{counter}"
+                el_id = f"l{self._generation}.{counter}"
                 self._handles[el_id] = node
                 collected.append(
                     Element(
@@ -288,23 +301,31 @@ class LinuxLocator:
                         states=states,
                         actions=actions,
                         bbox=bbox,
-                        path=path[-4:],
+                        path=path,
                         in_view=self._in_view(bbox, win_size),
                         name_norm=name_norm,
                     )
                 )
                 next_path = (path + ((str(role), name_norm),))[-4:]
 
-            child_count = _safe_call(node.get_child_count, 0) or 0
-            for i in range(child_count):
+            for i in range(_safe_call(node.get_child_count, 0) or 0):
                 child = _safe_call(lambda idx=i: node.get_child_at_index(idx))
                 if child is not None:
                     walk(child, next_path)
 
         for root in roots:
+            bbox = self._extract_bbox(root, atspi)
+            win_size = (bbox[2], bbox[3]) if bbox and bbox[2] > 0 and bbox[3] > 0 else None
             walk(root, ())
+        self._last_window_size = win_size if scope == "active_window" else None
 
         snap = finalize_snapshot(collected, scope=scope)
+        if not roots:
+            snap = replace(snap, reason="no active window")
+        elif scope == "active_window" and len(snap.elements) <= 1:
+            snap = replace(snap, reason="window exposes no controls (accessibility off?)")
+        if visited >= MAX_VISITED_NODES:
+            snap = replace(snap, truncated=True)
         self._last_snapshot = snap
         return snap
 

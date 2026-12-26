@@ -19,17 +19,21 @@ _ROLE_ALIASES: dict[str, frozenset[str]] = {
     "textbox": frozenset({"input", "textbox"}),
 }
 
-_MNEMONIC_RE = re.compile(r"_(.)")
+_MNEMONIC_RE = re.compile(r"_(\w)")
 _TRAILING_ELLIPSIS_RE = re.compile(r"(?:\.\.\.|…)+$")
 _WHITESPACE_RE = re.compile(r"\s+")
 
 
+def strip_mnemonic(name: str) -> str:
+    """Remove the first GTK mnemonic underscore. Only for button and menu item names."""
+    return _MNEMONIC_RE.sub(r"\1", name, count=1)
+
+
 def normalize_name(name: str) -> str:
-    """Strip whitespace, GTK mnemonic underscores, and trailing ellipses."""
+    """Strip whitespace and trailing ellipses."""
     if not name:
         return ""
-    cleaned = _MNEMONIC_RE.sub(r"\1", name)
-    cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
+    cleaned = _WHITESPACE_RE.sub(" ", name).strip()
     cleaned = _TRAILING_ELLIPSIS_RE.sub("", cleaned).strip()
     return cleaned
 
@@ -43,7 +47,8 @@ def compute_snapshot_hash(elements: Sequence[Element]) -> str:
             if el.bbox is not None
             else "none"
         )
-        hasher.update(f"{el.role}|{el.name}|{bbox_part}\n".encode("utf-8"))
+        record = (str(el.role), el.name, el.value, sorted(el.states), bbox_part)
+        hasher.update(f"{record!r}\n".encode("utf-8"))
     return hasher.hexdigest()[:16]
 
 
@@ -53,13 +58,15 @@ def finalize_snapshot(
     max_elements: int = MAX_SNAPSHOT_ELEMENTS,
 ) -> Snapshot:
     """Deduplicate, sort in reading order, cap, and hash a sequence of Elements."""
-    seen: set[tuple[str, str, tuple[float, float, float, float] | None]] = set()
+    seen: set[tuple] = set()
     unique: list[tuple[int, Element]] = []
     for idx, el in enumerate(elements):
-        key = (str(el.role), el.name, el.bbox)
-        if key in seen:
-            continue
-        seen.add(key)
+        # An unknown box cannot prove two elements are the same one.
+        if el.bbox is not None:
+            key = (str(el.role), el.name, el.path, el.bbox)
+            if key in seen:
+                continue
+            seen.add(key)
         unique.append((idx, el))
 
     unique.sort(
@@ -69,11 +76,21 @@ def finalize_snapshot(
             else (float("inf"), float("inf"), item[0])
         )
     )
-    capped = tuple(el for _, el in unique[:max_elements])
+    ordered = [el for _, el in unique]
+    truncated = len(ordered) > max_elements
+    if truncated:
+        def priority(i: int) -> tuple[bool, bool, bool, int]:
+            el = ordered[i]
+            return ("focused" not in el.states, not el.in_view, not el.actions, i)
+
+        keep = sorted(sorted(range(len(ordered)), key=priority)[:max_elements])
+        ordered = [ordered[i] for i in keep]
+    capped = tuple(ordered)
     return Snapshot(
         elements=capped,
         hash=compute_snapshot_hash(capped),
         scope=scope,
+        truncated=truncated,
     )
 
 
@@ -85,9 +102,11 @@ def _text_similarity(query_text: str, target_text: str) -> float:
         return 0.0
     if q == t:
         return 1.0
-    if t.startswith(q):
+    # Whole words only: "ok" must not match "book", nor "no" match "notifications".
+    word = re.compile(rf"(?<!\w){re.escape(q)}(?!\w)")
+    if word.match(t):
         return 0.85
-    if q in t:
+    if word.search(t):
         return 0.70
 
     q_tokens = set(q.split())
@@ -301,7 +320,7 @@ def heal_with_snapshot(
     if l1 and l1[0].score >= 0.8:
         return l1
 
-    # L2: relaxed query (fuzzy label >= 0.7, description dropped, role aliases allowed)
+    # L2: relaxed query (fuzzy label >= 0.6, description dropped, role aliases allowed)
     relaxed_query = Query(
         role=query.role,
         action=query.action,
@@ -312,7 +331,7 @@ def heal_with_snapshot(
         snapshot,
         relaxed_query,
         k=5,
-        min_label_score=0.7 if relaxed_query.label is not None else 0.0,
+        min_label_score=0.6 if relaxed_query.label is not None else 0.0,
         min_score=0.35,
         heal_level=2,
         window_size=window_size,
