@@ -28,7 +28,7 @@ class AudioConfig:
     pre_roll_ms: int = 100
     rms_threshold: float = 0.005
     stt_engine: Literal["whisper", "parakeet"] = "whisper"
-    model_size: str = "base.en"
+    model_size: str = "small.en"
     device: Literal["auto", "cpu", "cuda"] = "cpu"
     compute_type: Literal["int8", "float16", "auto"] = "int8"
     cpu_threads: int = 0

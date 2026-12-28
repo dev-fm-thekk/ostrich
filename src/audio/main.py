@@ -207,7 +207,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--model",
         default=None,
-        help="Model name/repo (default: base.en for whisper, parakeet-110m-int8 for parakeet)",
+        help="Model name/repo (default: small.en for whisper, parakeet-110m-int8 for parakeet)",
     )
     parser.add_argument(
         "--device",
@@ -226,7 +226,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> None:
     args = _parse_args(argv)
     model_size = args.model or (
-        "parakeet-110m-int8" if args.engine == "parakeet" else "base.en"
+        "parakeet-110m-int8" if args.engine == "parakeet" else "small.en"
     )
     cfg = AudioConfig(
         ptt_backend=args.backend,
