@@ -30,6 +30,7 @@ All design, planning, and progress tracking live in `docs/`:
 
 - **[`docs/UIAgent.md`](docs/UIAgent.md)** — Architecture and design spec for the UI Automation Agent (`Locator`, `Executor`, `Verifier`, `UI(target)` facade, and agent loop).
 - **[`docs/Audio.md`](docs/Audio.md)** — Audio capture, VAD/triggering, and STT design spec (owned by Kevin).
+- **[`docs/Keybindings.md`](docs/Keybindings.md)** — Push-to-talk keybinding backends and post-install behavior across Linux/Wayland/GNOME.
 - **[`docs/Sprint.html`](docs/Sprint.html)** — Interactive Sprint 1 board.
 - **[`docs/Updates.md`](docs/Updates.md)** — Sprint/build progress log.
 

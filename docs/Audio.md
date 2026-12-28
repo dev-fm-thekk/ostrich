@@ -73,9 +73,9 @@ To support true **hold-to-talk** across both Wayland and X11 without running the
    - Captures both `KEY_DOWN` (`value == 1`) and `KEY_UP` (`value == 0`) globally regardless of active window or display server (Wayland/X11).
    - Ignores key auto-repeat events (`value == 2`).
    - Requires the user to be in the `input` group (no `sudo` at runtime).
-2. **Fallback (`terminal` / `toggle` mode):** For environments without `input` group access (CI, containers, locked-down machines):
-   - **Terminal PTT:** Hold/press `Enter` or `Space` in the terminal running `audio`.
-   - **GNOME Custom Shortcut Toggle:** A GNOME shortcut (`gsettings`) sends `SIGUSR1` (or writes to a local Unix socket) to toggle recording start/stop if hold-to-release is unavailable.
+2. **Fallback (`terminal` / `socket` mode):** For environments without `input` group access (CI, containers, locked-down machines, or Hyprland `bind`/`bindr`):
+   - **Terminal PTT:** Press `Enter` in the terminal running `audio` to start/stop recording (`ptt_backend="terminal"`).
+   - **Unix Socket / Compositor Bind (`ptt_backend="socket"`):** Hyprland supports key-release binds (`bind` + `bindr`) natively in `hyprland.conf`, allowing true hold-to-talk via `python -m audio.ptt start` / `stop` without `input` group permissions. GNOME Custom Shortcuts can also trigger `"toggle"`.
 
 ### Default Keybind & Guards
 
@@ -102,19 +102,19 @@ To support true **hold-to-talk** across both Wayland and X11 without running the
 
 **Primary engine:** [`faster-whisper`](https://github.com/SYSTRAN/faster-whisper) (CTranslate2 runtime).
 
-**Recommended model:** **`distil-small.en`** (`Systran/faster-distil-whisper-small.en`), with **`base.en`** as the low-resource CPU fallback.
+**Recommended model:** **`base.en`** (validated on local CPU at **~440–467 ms**), with **`tiny.en`** (~240–280 ms) as an ultra-fast fallback and **`distil-small.en`** available when CUDA GPU acceleration is configured.
 
-| Model | Params | Disk (int8) | Typical CPU Latency (2–5s cmd) | Typical GPU Latency | Accuracy for UI Commands |
+| Model | Params | Disk (int8) | Measured CPU Latency (i5-11400H, 6 threads) | Typical GPU Latency | Accuracy for UI Commands |
 | --- | --- | --- | --- | --- | --- |
-| `tiny.en` | 39M | ~45 MB | ~100–200 ms | < 50 ms | Fair (misses app names) |
-| `base.en` | 74M | ~80 MB | ~180–350 ms | < 60 ms | Good (fast CPU fallback) |
-| **`distil-small.en`** (default) | 166M | ~175 MB | **~300–650 ms** | **< 100 ms** | **High** (near `small.en` accuracy) |
-| `small.en` | 244M | ~250 MB | ~700–1300 ms | ~100–150 ms | High (can exceed 1s on CPU) |
+| `tiny.en` | 39M | ~45 MB | **~240–280 ms** | < 50 ms | Fair (fastest CPU fallback) |
+| **`base.en`** (default) | 74M | ~80 MB | **~440–467 ms** | < 60 ms | **Good** (< 0.5s on CPU) |
+| `distil-small.en` | 166M | ~175 MB | ~4,400 ms | **< 100 ms** | High (recommended with CUDA) |
+| `small.en` | 244M | ~250 MB | ~700–1300 ms+ | ~100–150 ms | High (exceeds 1s on CPU) |
 
-### Why `faster-whisper` (`distil-small.en`) Fits Ostrich
+### Why `faster-whisper` (`base.en`) Fits Ostrich
 
-1. **Sub-1-second local inference:** With CTranslate2 `int8` quantization on x86_64 CPU (or `float16` on CUDA if available), a typical 2–5 second desktop command ("Open Firefox and search for weather") transcribes in **~300–650 ms**.
-2. **Pre-loaded in memory:** The `WhisperModel` is instantiated once on startup (~1–2s one-time load), never per utterance.
+1. **Sub-1-second local inference on CPU:** With CTranslate2 `int8` quantization and `cpu_threads=6` on CPU (`device="cpu"`), `base.en` transcribes in **~440–467 ms** without requiring CUDA runtime libraries (`libcublas.so.12`).
+2. **Pre-loaded in memory:** The `WhisperModel` is instantiated once on startup, never per utterance.
 3. **Domain biasing via `initial_prompt`:** Short UI vocabulary hints (e.g. `"Click, type, open, scroll, close, Firefox, Terminal, Settings, Save, Cancel"`) improve accuracy on UI labels and app names with negligible latency cost.
 4. **Latency-tuned decoding parameters:**
    - `task="transcribe"` (English UI commands; optional `task="translate"` with multilingual `base`/`small` if non-English speech must be translated to English)
@@ -130,11 +130,11 @@ To support true **hold-to-talk** across both Wayland and X11 without running the
 | --- | --- |
 | Key-up detection + buffer freeze | < 10 ms |
 | RMS / duration guard + array concat | < 5 ms |
-| `faster-whisper` (`distil-small.en`, `int8`, CPU) | 300–650 ms |
+| `faster-whisper` (`base.en`, `int8`, CPU) | ~440–470 ms |
 | Text normalization + `AudioCommand` build | < 5 ms |
-| **Total key-release-to-text latency** | **~320–670 ms (< 1s)** |
+| **Total key-release-to-text latency** | **~460–490 ms (< 1s)** |
 
-> If a target machine has an older CPU and `distil-small.en` exceeds 800 ms, switching `AudioConfig.model_size = "base.en"` keeps latency under 400 ms with no code changes.
+> If a target machine has an older CPU and `base.en` exceeds 800 ms, switching `AudioConfig.model_size = "tiny.en"` keeps latency under 300 ms with no code changes.
 
 ---
 
@@ -161,14 +161,16 @@ class AudioConfig:
     sample_rate: int = 16_000
     channels: int = 1
     ptt_key: str = "KEY_F9"
-    ptt_backend: Literal["evdev", "terminal", "toggle"] = "evdev"
+    ptt_backend: Literal["auto", "evdev", "hyprland", "terminal", "socket"] = "auto"
+    socket_path: str = "/tmp/ostrich-audio-ptt.sock"
     min_duration_ms: int = 150
     max_duration_ms: int = 15_000
     pre_roll_ms: int = 100
     rms_threshold: float = 0.005
-    model_size: str = "distil-small.en"
-    device: Literal["auto", "cpu", "cuda"] = "auto"
+    model_size: str = "base.en"
+    device: Literal["auto", "cpu", "cuda"] = "cpu"
     compute_type: Literal["int8", "float16", "auto"] = "int8"
+    cpu_threads: int = 0
     language: str = "en"
     task: Literal["transcribe", "translate"] = "transcribe"
     initial_prompt: str | None = (
@@ -196,7 +198,8 @@ from typing import Protocol
 import numpy as np
 
 class PTTListener(Protocol):
-    def wait_for_utterance_trigger(self) -> tuple[float, float]: ...
+    def wait_press(self) -> float: ...
+    def wait_release(self) -> float: ...
     def close(self) -> None: ...
 
 class STTEngine(Protocol):
@@ -273,10 +276,10 @@ uv add sounddevice numpy faster-whisper evdev
    # Log out and log back in (or reboot) for group membership to take effect
    ```
    - Verify access without root: `ls -l /dev/input/event*` should show group `input` with `rw` permissions, and `uv run python -c "import evdev; print(len(evdev.list_devices()))"` should return `> 0`.
-   - If `input` group access is unavailable, pass `ptt_backend="terminal"` or `"toggle"` in `AudioConfig` (no elevated permissions needed).
+   - If `input` group access is unavailable, pass `ptt_backend="terminal"` or `"socket"` in `AudioConfig` (no elevated permissions needed). For Hyprland, bind `bind = , F9, exec, ...` and `bindr = , F9, exec, ...` to `python -m audio.ptt start` / `stop`.
 
-2. **Microphone Access (GNOME + PipeWire):**
-   - Ensure microphone access is enabled in **GNOME Settings -> Privacy & Security -> Microphone**.
+2. **Microphone Access (GNOME / Hyprland + PipeWire):**
+   - On GNOME, ensure microphone access is enabled in **GNOME Settings -> Privacy & Security -> Microphone**.
    - Confirm a working default input source:
      ```bash
      pactl get-default-source
@@ -284,7 +287,7 @@ uv add sounddevice numpy faster-whisper evdev
      ```
 
 3. **First-Run Model Download (Offline After First Run):**
-   - `faster-whisper` downloads `Systran/faster-distil-whisper-small.en` (~175 MB) on first startup to `~/.cache/huggingface/hub/`.
+   - `faster-whisper` downloads `Systran/faster-whisper-base.en` (~80 MB) on first startup to `~/.cache/huggingface/hub/`.
    - Subsequent runs work fully offline with zero network calls.
 
 ---
@@ -293,7 +296,7 @@ uv add sounddevice numpy faster-whisper evdev
 
 | `OST-106` Requirement | Covered By |
 | --- | --- |
-| Audio pipeline architecture (mic capture, PTT, STT choice) | Sections 1–3 (`sounddevice` 16 kHz mono + `evdev` PTT + `faster-whisper` `distil-small.en`) |
+| Audio pipeline architecture (mic capture, PTT, STT choice) | Sections 1–3 (`sounddevice` 16 kHz mono + `evdev`/`socket` PTT + `faster-whisper` `base.en`) |
 | Interface & schema passed to `ui/agent` | Section 4 (`AudioConfig`, `AudioCommand`, `AudioInput` Protocol, Sprint 2 integration snippet) |
 | Dependencies & Linux/GNOME permissions/setup | Section 5 (`uv add ...`, `libportaudio2`, `input` group for Wayland PTT, PipeWire mic check) |
 
