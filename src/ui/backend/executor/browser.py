@@ -8,7 +8,7 @@ from ..types import ActionResult, Element
 from .common import ActionError, require, run
 
 TIMEOUT_MS = 5000
-SCROLL_STEP_PX = 300
+SETTLE_MS = 200
 _KEY_NAMES = {
     "ctrl": "Control", "control": "Control", "alt": "Alt", "shift": "Shift",
     "super": "Meta", "meta": "Meta", "enter": "Enter", "return": "Enter",
@@ -17,6 +17,41 @@ _KEY_NAMES = {
     "pageup": "PageUp", "pagedown": "PageDown", "left": "ArrowLeft",
     "right": "ArrowRight", "up": "ArrowUp", "down": "ArrowDown",
 }
+
+
+# Native DOM events: no pointer is moved. SVG elements have no click() method.
+_CLICK_JS = """(e, [button, count]) => {
+  const fire = type => e.dispatchEvent(new MouseEvent(type,
+    {bubbles: true, cancelable: true, composed: true, button: button === 'right' ? 2 : 0}));
+  if (button === 'right') return void fire('contextmenu');
+  e.focus?.();
+  for (let i = 0; i < count; i++) e.click ? e.click() : fire('click');
+  if (count === 2) fire('dblclick');
+}"""
+
+# Scroll the box around `start`, else the page, else the biggest scrolling panel
+# (web apps often keep the page still and scroll a panel). False if nothing moved.
+_SCROLL_JS = """(start, [direction, amount]) => {
+  const root = document.scrollingElement || document.documentElement;
+  const scrolls = e => {
+    if (e.scrollHeight <= e.clientHeight + 1 || !e.clientHeight) return false;
+    const overflow = getComputedStyle(e).overflowY;
+    if (e === root) return overflow !== 'hidden' && getComputedStyle(document.body).overflowY !== 'hidden';
+    return /auto|scroll|overlay/.test(overflow);
+  };
+  let box = start;
+  while (box && !scrolls(box)) box = box.parentElement || box.getRootNode().host;
+  const area = e => e.clientWidth * e.clientHeight;
+  box = box || (scrolls(root) ? root : [...document.querySelectorAll('*')]
+    .filter(scrolls).sort((a, b) => area(b) - area(a))[0]);
+  if (!box) return false;
+  const before = box.scrollTop;
+  const view = box === root ? innerHeight : box.clientHeight;
+  const step = view * 0.8 * amount;
+  const top = {top: 0, bottom: box.scrollHeight, up: before - step, down: before + step}[direction];
+  box.scrollTo({top, behavior: 'instant'});
+  return box.scrollTop !== before;
+}"""
 
 
 def _classify(exc: Exception) -> str:
@@ -59,11 +94,20 @@ class BrowserExecutor:
         return run("pw.goto", action, _classify)
 
     def click(self, el: Element, button: str = "left", count: int = 1) -> ActionResult:
+        """Click through the DOM; no pointer is involved."""
         def action() -> None:
-            self._handle(el, "click").click(button=button, click_count=count, timeout=TIMEOUT_MS)
+            handle = self._handle(el, "click")
+            if button not in ("left", "right"):
+                raise ActionError("unsupported")
+            if not handle.is_visible():
+                raise ActionError("not_actionable")
+            handle.scroll_into_view_if_needed(timeout=TIMEOUT_MS)
+            handle.evaluate(_CLICK_JS, [button, count])
+            # A DOM click returns at once: let a navigation or new tab it started arrive.
+            self._page().wait_for_timeout(SETTLE_MS)
+            self._page().wait_for_load_state("domcontentloaded", timeout=TIMEOUT_MS)
 
-        # A click that times out was blocked (covered or hidden), not slow.
-        return run("pw.click", action, lambda e: "not_actionable" if _classify(e) == "timeout" else _classify(e))
+        return run("dom.click", action, _classify)
 
     def type(self, el: Element, text: str, clear: bool = True, submit: bool = False) -> ActionResult:
         def action() -> None:
@@ -93,9 +137,9 @@ class BrowserExecutor:
 
         return run("pw.press", action, _classify)
 
-    def scroll(self, el: Element | None = None, direction: str = "down", amount: int = 1) -> ActionResult:
+    def scroll(self, el: Element | None = None, direction: str = "down", amount: float = 1) -> ActionResult:
         def action() -> None:
-            if direction not in ("up", "down", "into_view"):
+            if direction not in ("up", "down", "top", "bottom", "into_view"):
                 raise ActionError("unsupported")
             handle = self._handle(el) if el is not None else None
             if direction == "into_view":
@@ -103,12 +147,15 @@ class BrowserExecutor:
                     raise ActionError("unsupported")
                 handle.scroll_into_view_if_needed(timeout=TIMEOUT_MS)
                 return
+            args = [direction, amount]
             if handle is not None:
-                handle.hover(timeout=TIMEOUT_MS)
-            step = SCROLL_STEP_PX * amount
-            self._page().mouse.wheel(0, step if direction == "down" else -step)
+                moved = handle.evaluate(_SCROLL_JS, args)
+            else:
+                moved = self._page().evaluate(f"args => ({_SCROLL_JS})(null, args)", args)
+            if not moved:
+                raise ActionError("not_actionable")  # already at the end, or nothing scrolls
 
-        return run("pw.scroll", action, _classify)
+        return run("dom.scroll", action, _classify)
 
     def select(self, el: Element, option: str) -> ActionResult:
         def action() -> None:

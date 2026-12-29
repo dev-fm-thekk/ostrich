@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import Any
 
 from ..types import BBox, Candidate, Element, Fingerprint, Query, Role, Snapshot
+from ..windows import Window, WindowError, Windows
 from .common import (
     finalize_snapshot,
     heal_with_snapshot,
@@ -64,6 +65,13 @@ _ACTION_MAP: dict[str, str] = {
 }
 
 
+# Roles that can be pressed or focused, whether or not they expose an AT-SPI action.
+_CLICKABLE_ROLES = frozenset(
+    {Role.BUTTON, Role.LINK, Role.TEXTBOX, Role.CHECKBOX, Role.RADIO, Role.COMBOBOX,
+     Role.OPTION, Role.MENUITEM, Role.TAB, Role.LISTITEM}
+)
+
+
 # Upper bound on nodes visited, so a huge table cannot stall a snapshot.
 MAX_VISITED_NODES = 5000
 
@@ -90,6 +98,14 @@ def _role_key(raw_role: Any) -> str:
     return text.upper().replace("-", "_").replace(" ", "_")
 
 
+def _focused_window() -> Window | None:
+    """The window GNOME says has focus, or None if it cannot be asked."""
+    try:
+        return next((w for w in Windows().list() if w.focus), None)
+    except WindowError:
+        return None
+
+
 def _safe_call(fn: Any, default: Any = None) -> Any:
     try:
         return fn()
@@ -105,11 +121,14 @@ class LinuxLocator:
         *,
         desktop: Any | None = None,
         atspi: Any | None = None,
+        focused: Any | None = None,
         **kw: Any,
     ) -> None:
         self._desktop = desktop
         self._atspi = atspi
         self._options = kw
+        # With an injected desktop there is no real GNOME to ask.
+        self._focused = focused or (_focused_window if desktop is None else lambda: None)
         self._handles: dict[str, Any] = {}
         self._last_snapshot: Snapshot | None = None
         self._last_window_size: tuple[float, float] | None = None
@@ -183,7 +202,9 @@ class LinuxLocator:
                     actions.add(norm)
         if "editable" in states or role == Role.TEXTBOX:
             actions.add("type")
-        if role in (Role.CHECKBOX, Role.RADIO) and actions:
+        if role in _CLICKABLE_ROLES:
+            actions.add("click")
+        if role in (Role.CHECKBOX, Role.RADIO):
             actions.add("toggle")
         return frozenset(actions)
 
@@ -223,6 +244,72 @@ class LinuxLocator:
             _safe_call(lambda: states.contains(atspi.StateType.ACTIVE), False)
         )
 
+    def _active_window(self, desktop: Any, atspi: Any) -> Any | None:
+        """The window the user is in.
+
+        AT-SPI alone is not enough: an app can stay marked active after it loses
+        focus, so GNOME's own answer decides between them.
+        """
+        windows = self._windows(desktop)
+        marked = [w for w in windows if self._is_active(w, atspi)]
+        focused = self._focused()
+        if focused is None:
+            return marked[0] if marked else None
+        same = [w for w in windows if _safe_call(w.get_process_id) == focused.pid] or [
+            w for w in windows if focused.title and _safe_call(w.get_name) == focused.title]
+        if not same:
+            return None  # the focused app has no accessibility: never act on another one
+        titled = [w for w in same if _safe_call(w.get_name) == focused.title]
+        return next((w for w in titled + same if w in marked), (titled + same)[0])
+
+    def focused_frame(self) -> tuple[int, tuple[int, int, int, int]] | None:
+        """(pid, frame on screen) of the focused window: AT-SPI cannot say where it is."""
+        window = self._focused()
+        if window is None:
+            return None
+        try:
+            return window.pid, Windows().rect(window)
+        except WindowError:
+            return None
+
+    def active_pid(self) -> int | None:
+        """Process id of the app owning the active window, or None if there is none."""
+        atspi, desktop = self._ensure_atspi()
+        window = self._active_window(desktop, atspi)
+        return None if window is None else _safe_call(window.get_process_id)
+
+    def scrollbar(self, node: Any | None = None) -> Any | None:
+        """The vertical scrollbar that scrolls `node`, or the active window's tallest one."""
+        atspi, desktop = self._ensure_atspi()
+
+        def bars(root: Any) -> list[tuple[float, Any]]:
+            found, queue = [], [root]
+            for current in queue:  # grows while we read it
+                if len(queue) >= MAX_VISITED_NODES:
+                    break
+                showing, _ = self._extract_states(current, atspi)
+                if not showing:
+                    continue
+                if _role_key(_safe_call(current.get_role, "OTHER")) == "SCROLL_BAR":
+                    box = self._extract_bbox(current, atspi)
+                    if box and box[3] > box[2] and _safe_call(current.get_value_iface) is not None:
+                        found.append((box[3], current))
+                    continue
+                for i in range(_safe_call(current.get_child_count, 0) or 0):
+                    child = _safe_call(lambda idx=i: current.get_child_at_index(idx))
+                    if child is not None:
+                        queue.append(child)
+            return found
+
+        while node is not None:  # nearest ancestor that has one
+            found = bars(node)
+            if found:
+                return max(found, key=lambda item: item[0])[1]
+            node = _safe_call(node.get_parent)
+        window = self._active_window(desktop, atspi)
+        found = bars(window) if window is not None else []
+        return max(found, key=lambda item: item[0])[1] if found else None
+
     def _in_view(self, bbox: BBox | None, win_size: tuple[float, float] | None) -> bool:
         if bbox is None or win_size is None:
             return True
@@ -239,9 +326,11 @@ class LinuxLocator:
         self._generation += 1
 
         # Walking starts at windows: application nodes have no SHOWING state or size.
-        roots = self._windows(desktop)
         if scope == "active_window":
-            roots = [w for w in roots if self._is_active(w, atspi)][:1]
+            active = self._active_window(desktop, atspi)
+            roots = [] if active is None else [active]
+        else:
+            roots = self._windows(desktop)
 
         win_size: tuple[float, float] | None = None
         collected: list[Element] = []

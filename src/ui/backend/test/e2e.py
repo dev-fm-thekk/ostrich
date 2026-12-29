@@ -3,7 +3,7 @@
     .venv/bin/python src/ui/backend/test/e2e.py              # browser, then desktop
     .venv/bin/python src/ui/backend/test/e2e.py --only browser
     .venv/bin/python src/ui/backend/test/e2e.py --delay 2    # slower, easier to watch
-    .venv/bin/python src/ui/backend/test/e2e.py --no-portal  # skip real keyboard/scroll
+    .venv/bin/python src/ui/backend/test/e2e.py --no-portal  # skip real keyboard input
 
 It opens its own Chrome window (temporary profile) and its own GTK window, so no
 personal data or app is touched. With the portal steps, GNOME asks for permission
@@ -29,6 +29,7 @@ sys.path.append("/usr/lib/python3/dist-packages")
 
 from ui.backend.main import UI  # noqa: E402
 from ui.backend.types import Expectation, Query  # noqa: E402
+from ui.backend.windows import WindowError, Windows  # noqa: E402
 
 TITLE = "Ostrich E2E"
 APP_ID = "dev.ostrich.E2E"
@@ -365,6 +366,16 @@ def is_ours(ui: UI) -> bool:
     return any(e.name == TITLE for e in snap.elements)
 
 
+def switch_to_ours() -> None:
+    try:
+        windows = Windows()
+        for window in windows.list():
+            if window.title == TITLE:
+                windows.activate(window)
+    except WindowError:
+        pass  # the person running the test clicks it instead
+
+
 def linux_run(report: Report, use_portal: bool) -> None:
     print("\n== DESKTOP ==")
     apps = Path.home() / ".local" / "share" / "applications"
@@ -393,7 +404,9 @@ def linux_steps(report: Report, ui: UI, use_portal: bool) -> None:
     for attempt in range(60):
         if is_ours(ui):
             break
-        if attempt == 6:
+        if attempt == 4:  # GNOME often opens it behind the terminal
+            switch_to_ours()
+        if attempt == 8:
             print(f"  >>> Click the '{TITLE}' window to give it focus.", flush=True)
         time.sleep(0.5)
     if not report.check("test window is active", is_ours(ui), ui.locator.snapshot().reason):
@@ -482,13 +495,10 @@ def linux_steps(report: Report, ui: UI, use_portal: bool) -> None:
         acted(report, n, ex.press("z"),
               lambda: any(e.value == "z" for e in ui.locator.snapshot().elements))
 
-    def wheel(n):
+    def native_scroll(n):
         def top() -> float:
             return pick(ui, "Row 30", "button").element.bbox[1]
 
-        element(None, "button")
-        print("  >>> Rest the mouse pointer over the list of rows.", flush=True)
-        time.sleep(4)
         element(None, "button")
         before = top()
         acted(report, n, ex.scroll(direction="up", amount=5), lambda: top() != before)
@@ -500,13 +510,14 @@ def linux_steps(report: Report, ui: UI, use_portal: bool) -> None:
     steps = [
         ("snapshot sees the window", read), ("password is never read", password),
         ("type into entry", type_text), ("type without clearing", append),
-        ("click button", click), ("tick checkbox", checkbox), ("disabled button refused", disabled),
+        ("click button", click), ("disabled button refused", disabled),
         ("select list item", select), ("stale element", heal), ("scroll into view", into_view),
+        ("native scroll", native_scroll),
     ]
     if use_portal:
-        steps += [("press keys through portal", keyboard), ("wheel scroll through portal", wheel)]
+        steps += [("press keys through portal", keyboard), ("tick checkbox", checkbox)]
     else:
-        report.skip("press keys and wheel scroll", "--no-portal")
+        report.skip("press keys and tick checkbox", "--no-portal")
     steps.append(("close window", close))
     for name, run in steps:
         step(report, name, run)
@@ -516,7 +527,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--only", choices=("browser", "linux"))
     parser.add_argument("--delay", type=float, default=0.8, help="seconds to pause between steps")
-    parser.add_argument("--no-portal", action="store_true", help="skip real keyboard and wheel input")
+    parser.add_argument("--no-portal", action="store_true", help="skip real keyboard input")
     parser.add_argument("--app", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.app:

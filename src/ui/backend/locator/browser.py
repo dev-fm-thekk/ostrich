@@ -88,7 +88,10 @@ _SCAN_JS = r"""
       const name = nameOf(el, role);
       const secret = isProtected(el);
       const disabled = el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true';
-      const editable = !disabled && !el.readOnly && role === 'textbox';
+      // A search box with suggestions is an <input role="combobox">: it takes text too.
+      const typable = role === 'textbox' || (role === 'combobox' &&
+        (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable));
+      const editable = !disabled && !el.readOnly && typable;
       const states = [];
       if (!disabled) states.push('enabled');
       if (el.getRootNode().activeElement === el) states.push('focused');
@@ -105,7 +108,7 @@ _SCAN_JS = r"""
       let value = null;
       if (!secret) {
         if (el.tagName === 'SELECT') value = clean(el.selectedOptions[0]?.label);
-        else if (role === 'textbox') value = (el.value ?? el.innerText ?? '').slice(0, 2000);
+        else if (typable) value = (el.value ?? el.innerText ?? '').slice(0, 2000);
       }
       const description = clean(el.getAttribute('aria-description') || el.title);
       nodes.push(el);
