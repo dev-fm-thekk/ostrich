@@ -15,6 +15,11 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 # Create virtual environment and install dependencies
 uv sync
 
+# Start the local model (llama.cpp + Qwen) in one terminal
+uv run model
+
+# Start the agent in another
+uv run agent
 # Run the Audio Pipeline (Push-to-Talk + Whisper small.en, default)
 uv run ostrich-audio
 
@@ -24,6 +29,16 @@ uv run python -m ui.agent.main
 # Run tests
 uv run pytest
 ```
+
+### The local model
+
+`uv run model` needs `llama-server` from [llama.cpp](https://github.com/ggml-org/llama.cpp/releases). Put it on your `PATH`, unpack the release into `~/.local/share/ostrich/llama.cpp/`, or set `OSTRICH_LLAMA_SERVER`. The default model is Qwen3.5-4B (Q4_K_M, about 2.7 GB), downloaded on the first run. On a machine with less memory, use the small one (much weaker):
+
+```bash
+OSTRICH_MODEL=unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M uv run model
+```
+
+The agent also works without the model for simple commands (`uv run agent`, then `help`).
 
 ---
 
